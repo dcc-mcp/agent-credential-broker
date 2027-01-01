@@ -16,7 +16,7 @@ pub use broker::{
     AuditAction, AuditRecord, Broker, BrokerAction, CredentialProvider, CredentialStoreEntry,
     SecretBuffer,
 };
-pub use synthetic::{SyntheticAction, SyntheticCredentialProvider, SyntheticResult};
+pub use synthetic::{SyntheticAction, SyntheticCredentialProvider};
 pub use types::{
     contains_raw_secret_material, redact_sensitive, AccountId, ActionKind, AuthorizationGrant,
     BrokerRequest, CredentialRef, ErrorCode, GrantId, GrantMetadata, GrantStatus, OutcomeReceipt,

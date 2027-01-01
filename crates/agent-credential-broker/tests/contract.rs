@@ -4,9 +4,9 @@
 //! environment variables, browser sessions, or CLI logins are touched.
 
 use agent_credential_broker::{
-    contains_raw_secret_material, redact_sensitive, AccountId, ActionKind, AuthorizationGrant,
-    Broker, BrokerRequest, CredentialRef, CredentialStoreEntry, ErrorCode, GrantId, GrantStatus,
-    OutcomeStatus, PurposeId, SecretBuffer, SessionId, SyntheticAction,
+    contains_raw_secret_material, redact_sensitive, AccountId, ActionKind, AuditAction,
+    AuthorizationGrant, Broker, BrokerRequest, CredentialRef, CredentialStoreEntry, ErrorCode,
+    GrantId, GrantStatus, OutcomeStatus, PurposeId, SecretBuffer, SessionId, SyntheticAction,
     SyntheticCredentialProvider, TargetId, TenantId,
 };
 
@@ -145,9 +145,9 @@ fn enforces_expiry_and_monotonic_revocation() {
     );
 
     // A second active grant revoked explicitly stays revoked even within TTL.
-    let mut grant2 = grant;
+    let mut grant2 = grant.clone();
     grant2.grant_id = GrantId::new("grant-2").unwrap();
-    let mut req2 = request;
+    let mut req2 = request.clone();
     req2.grant_id = grant2.grant_id.clone();
 
     broker.issue_grant(grant2, 100).unwrap();
@@ -200,9 +200,9 @@ fn cancellation_and_restart_invalidate_active_grants() {
         ErrorCode::Cancelled
     );
 
-    let mut grant2 = grant;
+    let mut grant2 = grant.clone();
     grant2.grant_id = GrantId::new("grant-restart").unwrap();
-    let mut req2 = request;
+    let mut req2 = request.clone();
     req2.grant_id = grant2.grant_id.clone();
 
     broker.issue_grant(grant2, 120).unwrap();
@@ -210,6 +210,46 @@ fn cancellation_and_restart_invalidate_active_grants() {
     assert_eq!(
         broker.execute(&req2, &action, 131).unwrap_err().code(),
         ErrorCode::Cancelled
+    );
+
+    // Repeated cancellation is idempotent and does not duplicate the audit record.
+    assert_eq!(
+        broker.cancel_session(&request.tenant_id, &request.session_id, 132),
+        0
+    );
+    assert_eq!(
+        broker
+            .audit_log_for_tenant(&request.tenant_id)
+            .iter()
+            .filter(|record| record.action == AuditAction::SessionCancelled)
+            .count(),
+        1
+    );
+
+    // An expired grant is preserved as Expired and is not rewritten as Cancelled.
+    let mut grant3 = grant.clone();
+    grant3.grant_id = GrantId::new("grant-expired").unwrap();
+    grant3.issued_at_epoch_s = 140;
+    grant3.expires_at_epoch_s = 150;
+    let mut req3 = request.clone();
+    req3.grant_id = grant3.grant_id.clone();
+    broker.issue_grant(grant3, 140).unwrap();
+    assert_eq!(
+        broker.execute(&req3, &action, 150).unwrap_err().code(),
+        ErrorCode::Expired
+    );
+    assert_eq!(
+        broker.cancel_session(&request.tenant_id, &request.session_id, 151),
+        0
+    );
+    assert_eq!(
+        broker
+            .list_session_grants(&request.tenant_id, &request.session_id)
+            .into_iter()
+            .find(|meta| meta.grant_id == req3.grant_id)
+            .unwrap()
+            .status,
+        GrantStatus::Expired
     );
 }
 
@@ -293,6 +333,9 @@ fn rejects_ambient_env_refs_and_raw_secret_patterns() {
     assert!(contains_raw_secret_material(
         "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.sig"
     ));
+    assert!(contains_raw_secret_material(
+        "Authorization: Bearer  dummy_bearer_123"
+    ));
     assert!(!contains_raw_secret_material("vault:acct-1/repo-read"));
 }
 
@@ -319,4 +362,14 @@ fn redacts_secret_values_from_errors_and_debug_output() {
     let scrubbed_gh = redact_sensitive("failed with ghp_1234567890abcdef1234");
     assert!(!scrubbed_gh.contains("ghp_1234567890abcdef1234"));
     assert!(scrubbed_gh.contains("[REDACTED]"));
+
+    let scrubbed_quoted = redact_sensitive("token=\"dummy_quoted_token_123\"");
+    assert_eq!(scrubbed_quoted, "token=[REDACTED]");
+    let scrubbed_single_quoted = redact_sensitive("secret='dummy_single_quoted_123'");
+    assert_eq!(scrubbed_single_quoted, "secret=[REDACTED]");
+    let scrubbed_quoted_with_spaces = redact_sensitive("token=\"dummy quoted token 123\"");
+    assert_eq!(scrubbed_quoted_with_spaces, "token=[REDACTED]");
+    let scrubbed_multi_space = redact_sensitive("Authorization: Bearer  dummy_bearer_123");
+    assert_eq!(scrubbed_multi_space, "Authorization: Bearer [REDACTED]");
+    assert!(!scrubbed_multi_space.contains("dummy_bearer_123"));
 }

@@ -73,13 +73,6 @@ impl CredentialProvider for SyntheticCredentialProvider {
     }
 }
 
-/// Deterministic outcome emitted by [`SyntheticAction`] without returning secret bytes.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SyntheticResult {
-    pub expected_secret_len: usize,
-    pub label: String,
-}
-
 /// Synthetic in-boundary action verifying that the expected dummy credential
 /// arrived inside the trusted boundary while returning only non-secret text.
 pub struct SyntheticAction {

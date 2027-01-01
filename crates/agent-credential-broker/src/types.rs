@@ -21,7 +21,7 @@ const RAW_SECRET_PREFIXES: &[&str] = &[
     "akia",
 ];
 
-const RAW_AUTH_SCHEMES: &[&str] = &["bearer ", "basic "];
+const RAW_AUTH_SCHEMES: &[&str] = &["bearer", "basic"];
 
 const REDACT_KV_KEYS: &[&str] = &[
     "access_token=",
@@ -47,6 +47,39 @@ fn is_base64url_char(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-'
 }
 
+fn redacted_value_len(after: &str, require_leading_whitespace: bool) -> Option<usize> {
+    let trimmed = after.trim_start_matches(|ch: char| ch.is_ascii_whitespace());
+    let leading_len = after.len() - trimmed.len();
+    if require_leading_whitespace && leading_len == 0 {
+        return None;
+    }
+
+    let (value, quote_len, closing_quote) = match trimmed.as_bytes().first().copied() {
+        Some(b'"') => (&trimmed[1..], 1, Some(b'"')),
+        Some(b'\'') => (&trimmed[1..], 1, Some(b'\'')),
+        _ => (trimmed, 0, None),
+    };
+    if value.is_empty() {
+        return None;
+    }
+
+    let value_len = match closing_quote {
+        Some(quote) => value.find(quote as char).unwrap_or(value.len()),
+        None => value
+            .find(|ch: char| ch.is_whitespace() || matches!(ch, '&' | ';' | ',' | '"' | '\''))
+            .unwrap_or(value.len()),
+    };
+    if value_len == 0 {
+        return None;
+    }
+
+    let mut consumed = leading_len + quote_len + value_len;
+    if closing_quote.is_some() && value.as_bytes().get(value_len) == closing_quote.as_ref() {
+        consumed += 1;
+    }
+    Some(consumed)
+}
+
 /// Returns `true` when `input` contains a recognizable raw credential prefix,
 /// auth-scheme header value, or JWT-shaped token.
 pub fn contains_raw_secret_material(input: &str) -> bool {
@@ -59,11 +92,7 @@ pub fn contains_raw_secret_material(input: &str) -> bool {
         let rest = &lower[idx..];
         for scheme in RAW_AUTH_SCHEMES {
             if let Some(after) = rest.strip_prefix(scheme) {
-                if after
-                    .bytes()
-                    .next()
-                    .is_some_and(|b| !b.is_ascii_whitespace())
-                {
+                if redacted_value_len(after, true).is_some() {
                     return true;
                 }
             }
@@ -99,47 +128,57 @@ pub fn contains_raw_secret_material(input: &str) -> bool {
 /// token prefixes from diagnostic text.
 pub fn redact_sensitive(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
-    let mut rest = input;
-    while !rest.is_empty() {
-        let lower = rest.to_ascii_lowercase();
-        let prev_is_boundary = out.as_bytes().last().is_none_or(|&b| is_token_boundary(b));
+    let lower = input.to_ascii_lowercase();
+    let mut offset = 0;
+    while offset < input.len() {
+        let rest = &input[offset..];
+        let lower_rest = &lower[offset..];
+        let prev_is_boundary = offset == 0 || is_token_boundary(input.as_bytes()[offset - 1]);
 
         if prev_is_boundary {
-            if let Some(scheme) = RAW_AUTH_SCHEMES.iter().find(|s| lower.starts_with(*s)) {
-                out.push_str(&rest[..scheme.len()]);
-                out.push_str("[REDACTED]");
+            if let Some(scheme) = RAW_AUTH_SCHEMES
+                .iter()
+                .find(|scheme| lower_rest.starts_with(**scheme))
+            {
                 let after = &rest[scheme.len()..];
-                let skip = after
-                    .find(|c: char| c.is_whitespace() || matches!(c, '&' | ';' | ',' | '"' | '\''))
-                    .unwrap_or(after.len());
-                rest = &after[skip..];
-                continue;
+                if let Some(consumed) = redacted_value_len(after, true) {
+                    out.push_str(&rest[..scheme.len()]);
+                    out.push_str(" [REDACTED]");
+                    offset += scheme.len() + consumed;
+                    continue;
+                }
             }
-            if let Some(key) = REDACT_KV_KEYS.iter().find(|k| lower.starts_with(*k)) {
+            if let Some(key) = REDACT_KV_KEYS
+                .iter()
+                .find(|key| lower_rest.starts_with(**key))
+            {
                 out.push_str(&rest[..key.len()]);
-                out.push_str("[REDACTED]");
                 let after = &rest[key.len()..];
-                let skip = after
-                    .find(|c: char| c.is_whitespace() || matches!(c, '&' | ';' | ',' | '"' | '\''))
-                    .unwrap_or(after.len());
-                rest = &after[skip..];
-                continue;
+                if let Some(consumed) = redacted_value_len(after, false) {
+                    out.push_str("[REDACTED]");
+                    offset += key.len() + consumed;
+                    continue;
+                }
             }
-            if let Some(prefix) = RAW_SECRET_PREFIXES.iter().find(|p| lower.starts_with(*p)) {
+            if let Some(prefix) = RAW_SECRET_PREFIXES
+                .iter()
+                .find(|prefix| lower_rest.starts_with(**prefix))
+            {
                 let after = &rest[prefix.len()..];
                 let len = after.bytes().take_while(|&b| is_token_char(b)).count();
                 if len >= 8 {
                     out.push_str("[REDACTED]");
-                    rest = &after[len..];
+                    offset += prefix.len() + len;
                     continue;
                 }
             }
-            if lower.starts_with("eyj") {
+            if let Some(lower_after) = lower_rest.strip_prefix("eyj") {
                 let after = &rest[3..];
                 let header_len = after.bytes().take_while(|&b| is_base64url_char(b)).count();
                 if header_len >= 8 {
                     let tail = &after[header_len..];
-                    if tail.to_ascii_lowercase().starts_with(".eyj") {
+                    let lower_tail = &lower_after[header_len..];
+                    if lower_tail.starts_with(".eyj") {
                         let jwt_len = 3
                             + header_len
                             + tail
@@ -147,7 +186,7 @@ pub fn redact_sensitive(input: &str) -> String {
                                 .take_while(|&b| is_base64url_char(b) || b == b'.')
                                 .count();
                         out.push_str("[REDACTED]");
-                        rest = &rest[jwt_len..];
+                        offset += jwt_len;
                         continue;
                     }
                 }
@@ -156,7 +195,7 @@ pub fn redact_sensitive(input: &str) -> String {
 
         let ch = rest.chars().next().expect("non-empty slice");
         out.push(ch);
-        rest = &rest[ch.len_utf8()..];
+        offset += ch.len_utf8();
     }
     out
 }

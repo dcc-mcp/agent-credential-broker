@@ -137,12 +137,6 @@ impl<P: CredentialProvider> Broker<P> {
         }
     }
 
-    /// Returns a read-only reference to the provider (for test inspection of
-    /// non-secret state).
-    pub fn provider(&self) -> &P {
-        &self.provider
-    }
-
     /// Issues an explicit, bounded authorization grant.
     ///
     /// Forbidden actions (`PlaintextExport`, `ArbitraryExecInject`,
@@ -240,7 +234,7 @@ impl<P: CredentialProvider> Broker<P> {
         for grant in self.grants.values_mut() {
             if &grant.tenant_id == tenant_id
                 && &grant.session_id == session_id
-                && grant.status != GrantStatus::Revoked
+                && grant.status == GrantStatus::Active
             {
                 grant.status = GrantStatus::Cancelled;
                 count += 1;
