@@ -1,0 +1,14 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "bootstrap-sha": "783f53cf0f1d8619d221f6bf4488ca81ad194d98",
+  "release-type": "rust",
+  "include-component-in-tag": false,
+  "draft": true,
+  "plugins": ["cargo-workspace"],
+  "packages": {
+    "crates/agent-credential-broker": {
+      "component": "agent-credential-broker",
+      "bump-minor-pre-major": true
+    }
+  }
+}

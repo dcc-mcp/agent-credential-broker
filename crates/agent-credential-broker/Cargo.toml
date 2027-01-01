@@ -1,0 +1,12 @@
+[package]
+name = "agent-credential-broker"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+license = "MIT"
+description = "Local-first, authorization-scoped credential use contract (Phase 1 synthetic baseline)"
+repository = "https://github.com/dcc-mcp/agent-credential-broker"
+publish = false
+
+[features]
+default = []

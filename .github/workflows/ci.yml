@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      macos:
+        description: Run optional native macOS contract tests
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}${{ github.event_name == 'pull_request' && (github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ci:macos' && format('-noop-{0}', github.run_id) || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  scope:
+    if: github.event_name != 'pull_request' || (github.event.action != 'labeled' && github.event.action != 'unlabeled') || github.event.label.name == 'ci:macos'
+    uses: dcc-mcp/.github/.github/workflows/ci-scope-plan.yml@840b7165309c1e0f14989c50032ac77a9c270a45
+    with:
+      policy-ref: 840b7165309c1e0f14989c50032ac77a9c270a45
+      profile: windows-host
+      force-full: ${{ github.event_name != 'pull_request' }}
+
+  contract:
+    if: github.event_name != 'pull_request' || (github.event.action != 'labeled' && github.event.action != 'unlabeled') || github.event.label.name == 'ci:macos'
+    uses: dcc-mcp/.github/.github/workflows/repo-contract.yml@840b7165309c1e0f14989c50032ac77a9c270a45
+    with:
+      ref: 840b7165309c1e0f14989c50032ac77a9c270a45
+      profile: strict
+
+  check:
+    needs: scope
+    if: needs.scope.outputs.scope != 'docs' && (github.event_name != 'pull_request' || (github.event.action != 'labeled' && github.event.action != 'unlabeled') || github.event.label.name == 'ci:macos')
+    name: Workspace (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: vx-org/vx@b642d13c7df30fba2f90bb4b3a71b880553e9dab # v0.9.40
+        with:
+          version: "0.9.40"
+          setup: "true"
+      - run: vx just check
+
+  macos:
+    needs: scope
+    if: (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:macos') && ((github.event.action != 'labeled' && github.event.action != 'unlabeled') || github.event.label.name == 'ci:macos')) || (github.event_name == 'workflow_dispatch' && inputs.macos)
+    name: Workspace (macos-15, opt-in)
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: vx-org/vx@b642d13c7df30fba2f90bb4b3a71b880553e9dab # v0.9.40
+        with:
+          version: "0.9.40"
+          setup: "true"
+      - run: vx just check
