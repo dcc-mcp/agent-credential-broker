@@ -85,7 +85,7 @@ fn redacted_value_len(after: &str, require_leading_whitespace: bool) -> Option<u
 pub fn contains_raw_secret_material(input: &str) -> bool {
     let lower = input.to_ascii_lowercase();
     let bytes = lower.as_bytes();
-    for idx in 0..bytes.len() {
+    for (idx, _) in lower.char_indices() {
         if idx > 0 && !is_token_boundary(bytes[idx - 1]) {
             continue;
         }
@@ -124,6 +124,27 @@ pub fn contains_raw_secret_material(input: &str) -> bool {
     false
 }
 
+/// Replaces every case-insensitive occurrence of `needle` in `text` with
+/// `[REDACTED]` without relying on recognizable secret prefixes. Callers must
+/// pass ASCII needles so byte offsets stay on UTF-8 character boundaries.
+pub(crate) fn scrub_exact_secret(text: &str, needle: &str) -> String {
+    if needle.is_empty() || !needle.is_ascii() || text.len() < needle.len() {
+        return text.to_string();
+    }
+    let lower_text = text.to_ascii_lowercase();
+    let lower_needle = needle.to_ascii_lowercase();
+    let mut out = String::with_capacity(text.len());
+    let mut offset = 0;
+    while let Some(rel) = lower_text[offset..].find(&lower_needle) {
+        let start = offset + rel;
+        out.push_str(&text[offset..start]);
+        out.push_str("[REDACTED]");
+        offset = start + needle.len();
+    }
+    out.push_str(&text[offset..]);
+    out
+}
+
 /// Scrubs bearer/basic headers, key-value secret assignments, and known raw
 /// token prefixes from diagnostic text.
 pub fn redact_sensitive(input: &str) -> String {
@@ -152,9 +173,9 @@ pub fn redact_sensitive(input: &str) -> String {
                 .iter()
                 .find(|key| lower_rest.starts_with(**key))
             {
-                out.push_str(&rest[..key.len()]);
                 let after = &rest[key.len()..];
                 if let Some(consumed) = redacted_value_len(after, false) {
+                    out.push_str(&rest[..key.len()]);
                     out.push_str("[REDACTED]");
                     offset += key.len() + consumed;
                     continue;

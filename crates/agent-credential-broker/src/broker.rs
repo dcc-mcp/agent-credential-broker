@@ -7,9 +7,9 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::types::{
-    redact_sensitive, AccountId, AuthorizationGrant, BrokerRequest, CredentialRef, ErrorCode,
-    GrantId, GrantMetadata, GrantStatus, OutcomeReceipt, OutcomeStatus, ReceiptId, SanitizedError,
-    SessionId, TargetId, TenantId,
+    redact_sensitive, scrub_exact_secret, AccountId, AuthorizationGrant, BrokerRequest,
+    CredentialRef, ErrorCode, GrantId, GrantMetadata, GrantStatus, OutcomeReceipt, OutcomeStatus,
+    ReceiptId, SanitizedError, SessionId, TargetId, TenantId,
 };
 
 /// Opaque in-memory wrapper for a secret held exclusively inside the trusted boundary.
@@ -337,15 +337,30 @@ impl<P: CredentialProvider> Broker<P> {
             }
         };
 
+        // Scrub both success and failure outputs while the active secret is
+        // still in scope, so raw secret bytes cannot reach a receipt or error.
         let result = self.provider.with_secret(
             &request.tenant_id,
             &request.account_id,
             &credential_ref,
-            |secret| action_impl.perform(request, secret),
+            |secret| {
+                let raw_secret = std::str::from_utf8(secret.expose_for_action()).ok();
+                let scrub = |text: &str| {
+                    let scrubbed = match raw_secret {
+                        Some(value) => scrub_exact_secret(text, value),
+                        None => text.to_string(),
+                    };
+                    redact_sensitive(&scrubbed)
+                };
+                match action_impl.perform(request, secret) {
+                    Ok(summary) => Ok(scrub(&summary)),
+                    Err(err) => Err(SanitizedError::new(err.code(), scrub(err.message()))),
+                }
+            },
         );
 
         match result {
-            Ok(raw_summary) => {
+            Ok(summary) => {
                 let receipt_id = self.next_receipt_id();
                 let receipt = OutcomeReceipt {
                     receipt_id,
@@ -357,7 +372,7 @@ impl<P: CredentialProvider> Broker<P> {
                     purpose_id: request.purpose_id.clone(),
                     action: request.action,
                     status: OutcomeStatus::Approved,
-                    summary: redact_sensitive(&raw_summary),
+                    summary,
                     observed_at_epoch_s: now_epoch_s,
                 };
                 self.record_audit(

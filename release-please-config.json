@@ -4,6 +4,7 @@
   "release-type": "rust",
   "include-component-in-tag": false,
   "draft": true,
+  "plugins": ["cargo-workspace"],
   "packages": {
     "crates/agent-credential-broker": {
       "component": "agent-credential-broker",

@@ -373,3 +373,51 @@ fn redacts_secret_values_from_errors_and_debug_output() {
     assert_eq!(scrubbed_multi_space, "Authorization: Bearer [REDACTED]");
     assert!(!scrubbed_multi_space.contains("dummy_bearer_123"));
 }
+
+#[test]
+fn handles_non_ascii_input_without_panicking() {
+    assert!(TenantId::new("é").is_ok());
+    assert!(CredentialRef::new("vault:é").is_err());
+    assert_eq!(
+        redact_sensitive("café token=\"dummy_é_token_123\""),
+        "café token=[REDACTED]"
+    );
+    assert!(contains_raw_secret_material("é Bearer  dummy_bearer_123"));
+    assert!(!contains_raw_secret_material("café-tenant"));
+}
+
+#[test]
+fn scrubs_active_secret_from_echoing_action_outcomes() {
+    let (mut broker, grant, request) = sample_fixture();
+    broker.issue_grant(grant, 100).unwrap();
+
+    let echoing_action = SyntheticAction::new(b"dummy_syn_value_alpha_").with_secret_echo_summary();
+    let receipt = broker.execute(&request, &echoing_action, 110).unwrap();
+    assert_eq!(receipt.status, OutcomeStatus::Approved);
+    assert!(!receipt.summary.contains(DUMMY_SECRET_A));
+    assert_eq!(
+        receipt.summary,
+        "upstream accepted token=[REDACTED] for list-synthetic-items"
+    );
+
+    let leaky_action = SyntheticAction::new(b"dummy_syn_value_alpha_").with_forced_secret_error();
+    let err = broker.execute(&request, &leaky_action, 111).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::Failed);
+    assert!(!err.message().contains(DUMMY_SECRET_A));
+    assert_eq!(
+        err.message(),
+        "upstream rejected Authorization: Bearer [REDACTED]"
+    );
+}
+
+#[test]
+fn redacts_empty_key_value_assignments_without_duplicating_keys() {
+    assert_eq!(redact_sensitive("token="), "token=");
+    assert_eq!(redact_sensitive("secret=\"\""), "secret=\"\"");
+    assert_eq!(redact_sensitive("api_key=  "), "api_key=  ");
+    assert_eq!(redact_sensitive("token=&secret=\"\""), "token=&secret=\"\"");
+    assert_eq!(
+        redact_sensitive("token=&access_token=dummy_tok_12345"),
+        "token=&access_token=[REDACTED]"
+    );
+}

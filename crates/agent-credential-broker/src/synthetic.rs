@@ -77,6 +77,7 @@ impl CredentialProvider for SyntheticCredentialProvider {
 /// arrived inside the trusted boundary while returning only non-secret text.
 pub struct SyntheticAction {
     expected_prefix: Vec<u8>,
+    echo_secret_in_summary: bool,
     force_fail_with_secret: bool,
 }
 
@@ -86,14 +87,22 @@ impl SyntheticAction {
     pub fn new(expected_prefix: impl Into<Vec<u8>>) -> Self {
         Self {
             expected_prefix: expected_prefix.into(),
+            echo_secret_in_summary: false,
             force_fail_with_secret: false,
         }
     }
 
     /// Configures the action to simulate an upstream error echoing secret text,
-    /// verifying that [`SanitizedError`] scrubs it before crossing the boundary.
+    /// verifying that the broker scrubs it before crossing the boundary.
     pub fn with_forced_secret_error(mut self) -> Self {
         self.force_fail_with_secret = true;
+        self
+    }
+
+    /// Configures the action to echo raw secret text in a successful summary,
+    /// verifying that the broker scrubs it before building the receipt.
+    pub fn with_secret_echo_summary(mut self) -> Self {
+        self.echo_secret_in_summary = true;
         self
     }
 }
@@ -118,6 +127,13 @@ impl BrokerAction for SyntheticAction {
             return Err(SanitizedError::new(
                 ErrorCode::Failed,
                 "credential verification mismatch inside boundary",
+            ));
+        }
+        if self.echo_secret_in_summary {
+            let text = String::from_utf8_lossy(secret.expose_for_action());
+            return Ok(format!(
+                "upstream accepted token={text} for {}",
+                request.operation_label
             ));
         }
         Ok(format!(
